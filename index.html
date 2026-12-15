@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Закрой рот</title>
+<meta name="theme-color" content="#0f3b2e">
+<style>
+:root{--bg:#0f3b2e;--ink:#f4f1e8;--ok:#3ddc84;--warn:#ffb020;--bad:#ff4d4d;--card:#164a3a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Roboto,sans-serif}
+header{padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:22px;margin:0}
+#stage{position:relative;background:#000;aspect-ratio:3/4;max-height:62vh;margin:0 auto;width:100%;max-width:640px;overflow:hidden}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#status{position:absolute;left:0;right:0;bottom:0;padding:14px 16px;font-size:24px;font-weight:700;background:rgba(0,0,0,.55);text-align:center}
+#bar{height:14px;background:#0008;margin:0 auto;max-width:640px;position:relative}
+#fill{height:100%;width:0;background:var(--ok)}
+#mark{position:absolute;top:-4px;bottom:-4px;width:3px;background:#fff}
+main{max-width:640px;margin:0 auto;padding:12px 16px 40px}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;min-height:48px;padding:0 18px;background:var(--card);color:var(--ink)}
+button.big{width:100%;font-size:20px;background:var(--ok);color:#06281d;margin:8px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row button{flex:1}
+label{display:block;margin:14px 0 4px}
+input[type=range]{width:100%;height:32px}
+.val{float:right;font-weight:700}
+.note{font-size:14px;opacity:.8}
+#err{background:var(--bad);color:#fff;padding:12px;border-radius:12px;display:none;margin:8px 0}
+details{background:var(--card);border-radius:12px;padding:10px 14px;margin-top:14px}
+summary{font-weight:700;min-height:32px}
+</style>
+</head>
+<body>
+<header><h1>Закрой рот</h1><span id="fps" class="note"></span></header>
+<div id="stage">
+  <video id="vid" playsinline muted></video>
+  <canvas id="cv"></canvas>
+  <div id="status">Нажмите «Старт»</div>
+</div>
+<div id="bar"><div id="fill"></div><div id="mark"></div></div>
+<main>
+  <div id="err"></div>
+  <button id="start" class="big">Старт</button>
+  <div class="row">
+    <button id="calib">Рот закрыт: запомнить</button>
+    <button id="flip">Сменить камеру</button>
+  </div>
+  <div class="row">
+    <button id="test">Проверить звук</button>
+    <button id="pause">Пауза</button>
+  </div>
+
+  <label>Чувствительность (порог «рот открыт») <span class="val" id="thrV"></span></label>
+  <input type="range" id="thr" min="0.05" max="0.6" step="0.01">
+  <label>Ждать перед писком, сек <span class="val" id="delV"></span></label>
+  <input type="range" id="del" min="1" max="10" step="0.5">
+  <label><input type="checkbox" id="noface" style="width:22px;height:22px;vertical-align:middle"> Пищать, если лица не видно (низкий звук)</label>
+  <label>Ждать, если лица не видно, сек <span class="val" id="nfDelV"></span></label>
+  <input type="range" id="nfDel" min="1" max="15" step="1">
+  <label>Громкость <span class="val" id="volV"></span></label>
+  <input type="range" id="vol" min="0.05" max="1" step="0.05">
+  <label>До максимальной частоты писка, сек <span class="val" id="rampV"></span></label>
+  <input type="range" id="ramp" min="3" max="30" step="1">
+
+  <details>
+    <summary>Как настроить</summary>
+    <p>1. Поставьте телефон на подставку так, чтобы задняя камера смотрела ребёнку в лицо, на расстоянии 0,5–2 м. Подключите зарядку.</p>
+    <p>2. Нажмите «Старт» и разрешите доступ к камере.</p>
+    <p>3. Попросите ребёнка закрыть рот и нажмите «Рот закрыт: запомнить». Порог подстроится сам.</p>
+    <p>4. Полоска внизу видео показывает, насколько открыт рот, белая черта — порог. Если пищит при закрытом рте, сдвиньте чувствительность вправо. Если молчит при открытом, сдвиньте влево.</p>
+    <p>Когда ребёнок говорит, челюсть всё время двигается, поэтому таймер сбрасывается и писка нет. Пищит только если рот открыт неподвижно дольше заданного времени.</p>
+    <p>Если лицо пропало из кадра (отвернулся, закрылся, ушёл), через заданное время включается низкий писк. Эту функцию можно выключить галочкой, например когда ребёнок уходит из комнаты, или нажать «Пауза».</p>
+    <p>Видео никуда не отправляется, всё считается на телефоне.</p>
+  </details>
+</main>
+<script type="module">
+import {FaceLandmarker, FilesetResolver} from './vision_bundle.mjs';
+{
+const $ = id => document.getElementById(id);
+const vid=$('vid'), cv=$('cv'), ctx=cv.getContext('2d'), st=$('status'), fill=$('fill'), mark=$('mark');
+const S = {thr:0.22, del:2, vol:0.6, ramp:12, facing:'environment', noface:true, nfDel:3};
+try{Object.assign(S, JSON.parse(localStorage.getItem('zr')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('zr',JSON.stringify(S))}catch(e){}};
+const sliders=[['thr',v=>v.toFixed(2)],['del',v=>v+' с'],['nfDel',v=>v+' с'],['vol',v=>Math.round(v*100)+'%'],['ramp',v=>v+' с']];
+for(const [k,f] of sliders){const el=$(k);el.value=S[k];$(k+'V').textContent=f(S[k]);
+  el.oninput=()=>{S[k]=+el.value;$(k+'V').textContent=f(S[k]);save();showMark()}}
+function showMark(){mark.style.left=Math.min(100,S.thr/0.8*100)+'%'}
+showMark();
+$('noface').checked=S.noface;$('noface').onchange=()=>{S.noface=$('noface').checked;save()};
+
+let lm=null, stream=null, running=false, paused=false, ac=null, wake=null;
+const err=m=>{$('err').style.display='block';$('err').textContent=m};
+
+// --- sound ---
+function beep(low){
+  if(!ac) return;
+  const o=ac.createOscillator(), g=ac.createGain(), t=ac.currentTime;
+  o.type='square'; o.frequency.value=low?700:1800;
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(S.vol*0.5,t+0.005);
+  g.gain.setValueAtTime(S.vol*0.5,t+0.09); g.gain.linearRampToValueAtTime(0,t+0.1);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t+0.11);
+}
+function ensureAudio(){ if(!ac) ac=new (window.AudioContext||window.webkitAudioContext)(); if(ac.state==='suspended') ac.resume(); }
+
+// --- camera ---
+async function openCam(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:S.facing},width:{ideal:640},height:{ideal:480}}});
+  vid.srcObject=stream; await vid.play();
+  vid.style.transform=cv.style.transform = S.facing==='user'?'scaleX(-1)':'';
+}
+async function keepAwake(){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&running){keepAwake();ensureAudio()}});
+
+async function init(){
+  st.textContent='Загрузка модели…';
+  const fs=await FilesetResolver.forVisionTasks('./wasm');
+  const opts=d=>({baseOptions:{modelAssetPath:'./face_landmarker.task',delegate:d},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true});
+  try{ lm=await FaceLandmarker.createFromOptions(fs,opts('GPU')) }
+  catch(e){ lm=await FaceLandmarker.createFromOptions(fs,opts('CPU')) }
+}
+
+// --- detection logic ---
+// jawOpen выше порога без провалов дольше GAP мс = рот открыт неподвижно.
+// При разговоре челюсть постоянно закрывается, провалы сбрасывают таймер.
+const GAP=250;
+let openSince=null, belowStart=0, nextBeep=0, lastJaw=0, frames=0, fpsT=performance.now(), lastTs=-1, lastFace=performance.now();
+function jawOf(r){
+  const c=r.faceBlendshapes&&r.faceBlendshapes[0]; if(!c) return null;
+  const j=c.categories.find(x=>x.categoryName==='jawOpen'); return j?j.score:null;
+}
+function alarm(now,held,low,text){
+  const k=Math.min(1,held/S.ramp);                    // 0..1 за ramp секунд
+  const interval=1000-850*k;                           // 1000 мс -> 150 мс
+  if(now>=nextBeep){beep(low);nextBeep=now+interval}
+  show(text,'var(--bad)');
+}
+function show(text,col){st.textContent=text;st.style.color=col;fill.style.background=col}
+function loop(){
+  if(!running) return;
+  requestAnimationFrame(loop);
+  if(vid.readyState<2) return;
+  const now=performance.now(); if(now<=lastTs) return; lastTs=now;
+  const r=lm.detectForVideo(vid,now);
+  frames++; if(now-fpsT>1000){$('fps').textContent=frames+' к/с';frames=0;fpsT=now}
+  if(cv.width!==vid.videoWidth){cv.width=vid.videoWidth;cv.height=vid.videoHeight}
+  ctx.clearRect(0,0,cv.width,cv.height);
+  const jaw=jawOf(r);
+  if(jaw===null){
+    openSince=null; fill.style.width='0';
+    const gone=(now-lastFace)/1000;
+    if(paused){show('Пауза','var(--ink)');return}
+    if(S.noface && gone>=S.nfDel) alarm(now,gone-S.nfDel,true,'Лица не видно! '+gone.toFixed(0)+' с');
+    else { show('Лица не видно…','var(--warn)'); nextBeep=0; }
+    return;
+  }
+  lastFace=now; lastJaw=jaw;
+  const p=r.faceLandmarks[0];
+  ctx.fillStyle='#ffffffcc';
+  for(const i of [13,14,61,291]){ctx.beginPath();ctx.arc(p[i].x*cv.width,p[i].y*cv.height,4,0,7);ctx.fill()}
+  fill.style.width=Math.min(100,jaw/0.8*100)+'%';
+  if(jaw>S.thr){ belowStart=0; if(openSince===null) openSince=now; }
+  else if(openSince!==null){ if(!belowStart) belowStart=now; if(now-belowStart>GAP){openSince=null;belowStart=0} }
+  const held=openSince===null?0:(now-openSince)/1000;
+  if(paused){show('Пауза','var(--ink)');return}
+  if(held>=S.del) alarm(now,held-S.del,false,'Закрой рот! '+held.toFixed(1)+' с');
+  else { nextBeep=0; if(held>0) show('Рот открыт… '+held.toFixed(1)+' с','var(--warn)'); else show('Рот закрыт','var(--ok)'); }
+}
+
+$('start').onclick=async()=>{
+  ensureAudio(); $('err').style.display='none';
+  try{
+    if(!lm) await init();
+    await openCam(); keepAwake();
+    running=true; $('start').style.display='none'; loop();
+  }catch(e){ err('Не удалось запустить: '+(e.name==='NotAllowedError'?'нет доступа к камере. Разрешите камеру в настройках сайта в Chrome.':e.message)); st.textContent='Ошибка'; }
+};
+$('flip').onclick=async()=>{S.facing=S.facing==='user'?'environment':'user';save();if(running){try{await openCam()}catch(e){err(e.message)}}};
+$('test').onclick=()=>{ensureAudio();let n=0;const t=setInterval(()=>{beep();if(++n>=3)clearInterval(t)},300)};
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Продолжить':'Пауза'};
+$('calib').onclick=()=>{
+  if(!running){err('Сначала нажмите «Старт».');return}
+  // собираем 1,5 с значений при закрытом рте
+  const vals=[]; st.textContent='Держите рот закрытым…';
+  const t=setInterval(()=>vals.push(lastJaw),50);
+  setTimeout(()=>{clearInterval(t); vals.sort((a,b)=>a-b);
+    const hi=vals[Math.floor(vals.length*0.9)]||0;
+    S.thr=Math.min(0.6,Math.max(0.08,+(hi+0.1).toFixed(2)));
+    $('thr').value=S.thr; $('thrV').textContent=S.thr.toFixed(2); save(); showMark();
+  },1500);
+};
+}
+</script>
+</body>
+</html>
